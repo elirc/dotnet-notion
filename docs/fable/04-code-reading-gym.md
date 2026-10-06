@@ -76,7 +76,7 @@ public async Task<PageAccess> GetPageAccessAsync(Guid userId, Guid pageId, Cance
 
 ## Drill type 5: Review katas
 
-Practice reviewing as if these arrived as PRs. Write your review comments (see Module 07 for tone) before checking answers.
+Practice reviewing as if these arrived as PRs. Write your review comments before checking answers: each one names the risk, points at a line, and proposes a concrete alternative.
 
 **R1.** A PR changes `Page.Rename` to `Title = title;` "because the trimming logic belongs in the validator." Approve or request changes? Consider: how many commands can rename a page, today and later?
 
@@ -90,17 +90,17 @@ Practice reviewing as if these arrived as PRs. Write your review comments (see M
 
 <details><summary><strong>T1 / K9 — FractionalIndex</strong></summary>
 
-`Between("A","C")` → `"B"`. `Between(null,null)` → `"U"` (midpoint of 0..61). `Between("A","B")` → `"AU"` (adjacent digits: copy prev digit, then midpoint below next level). `Between("z", null)` → `"zU"`. **`Between("A","A0")` → `"A0U"` — which is ordinally *greater* than the upper bound `"A0"`. The invariant breaks** when `next` extends `prev` with the alphabet's lowest digit(s): the loop copies digits until it finds a gap, but every copied digit came from `prev`, and past `next`'s prefix there is no room below `'0'`. Whether keys like `"A0"` can arise from this generator alone is a great property-testing question (Module 05). K9: the client's `createBlock` generates random hex strings as sort keys — no `Between` at all — so new blocks land in arbitrary order relative to siblings rather than at the intended position, and mixing dialects makes future key-generation assumptions unsafe.
+`Between("A","C")` → `"B"`. `Between(null,null)` → `"U"` (midpoint of 0..61). `Between("A","B")` → `"AU"` (adjacent digits: copy prev digit, then midpoint below next level). `Between("z", null)` → `"zU"`. **`Between("A","A0")` → `"A0U"` — which is ordinally *greater* than the upper bound `"A0"`. The invariant breaks** when `next` extends `prev` with the alphabet's lowest digit(s): the loop copies digits until it finds a gap, but every copied digit came from `prev`, and past `next`'s prefix there is no room below `'0'`. Whether keys like `"A0"` can arise from this generator alone is a great property-testing question (Module 05). K9: the client's `createBlock` generates random hex strings as sort keys (`crypto.randomUUID().replaceAll('-', '').slice(0, 12)`, `BlockEditor.tsx:60`) — no `Between` at all — so new blocks land in arbitrary order relative to siblings rather than at the intended position, and mixing dialects makes future key-generation assumptions unsafe. Second-order find: the client's `toTree` sorts siblings with `a.sortKey.localeCompare(b.sortKey)` (`BlockEditor.tsx:127`), which is locale-aware, not ordinal. Base62 keys mix upper and lower case, and ordinal order puts `"B"` before `"a"` while `localeCompare` typically puts `"a"` first, so the client can display blocks in a different order from the one `Between` reasons about.
 </details>
 
 <details><summary><strong>T2 — Permission traces</strong></summary>
 
-Trace 1: base access `Edit` (Member). Walk: Leaf (no explicit) → query parent → Mid has `View` → **View wins, breaks**. Overrides *lower* access here. Trace 2: Leaf has `FullAccess` → returns immediately at the first level. Query counts (cache cold): trace 1 = 1 (page) + 1 (member role) + 2 per level walked (permission + parent lookup)… count them yourself against the loop; the point is it's linear in depth — this is the N+1.
+Trace 1: base access `Edit` (Member). Walk: Leaf (no explicit) → query parent → Mid has `View` → **View wins, breaks**. Overrides *lower* access here. Trace 2: Leaf has `FullAccess` → returns immediately at the first level. SQL query counts (cache cold, from `PermissionService.cs:22-54`): trace 1 = 1 (page) + 1 (member role) + 1 (Leaf permission) + 1 (Leaf's parent id) + 1 (Mid permission) = **5**; trace 2 = page + role + Leaf permission = **3**. Plus one Redis GET before and one SET after, in both. A page *d* levels deep with no override anywhere costs 2 + 2*d* queries — linear in depth, the N+1.
 </details>
 
 <details><summary><strong>T3 / K2 — Advisory conflicts</strong></summary>
 
-`hadConflicts` is true twice over (stale page version and stale block version) — but `Block.Update` ignores `expectedVersion` entirely and overwrites content. Client A's text wins; whatever client B wrote at versions 4–5 is gone. The UI shows "Saved with newer remote changes," which the user reads as "my save is fine." Last-write-wins with a polite label.
+The page check is *not* a conflict: `request.ClientPageVersion < page.Version` is `7 < 7`, false (line 38). The block check is: `expectedVersion` 3 < current 5, so line 53 sets `hadConflicts = true`. Then `Block.Update` ignores `expectedVersion` entirely and overwrites content (block version becomes 6). `page.TouchVersion()` makes the returned page version **8**. Client A's text wins; whatever another client wrote at versions 4–5 is gone. The UI shows "Saved with newer remote changes," which the user reads as "my save is fine." Last-write-wins with a polite label.
 </details>
 
 <details><summary><strong>K1</strong></summary>
@@ -132,7 +132,7 @@ User is a Guest with access to few pages; query matches 43 pages in the workspac
 </details>
 
 <details><summary><strong>Contrast reading</strong></summary>
-Differences: (1) no ancestor walk — permissions on parents don't inherit; (2) explicit-permission check happens *before* computing the role but only for the exact page, so a Mid-level override never applies to Leaf; (3) Guest role is folded into `None` (real code gives `View`); (4) no cache — every check hits the DB, but also: no stale-permission window and no broken invalidation. (5) bonus: `SingleAsync` on the page throws unhandled-ish for missing pages vs. `NotFoundException`. Noticing that the "wrong" version has one *better* property (no cache staleness) is the point of contrast reading.
+Differences: (1) no ancestor walk — permissions on parents don't inherit; (2) explicit-permission check happens *before* computing the role but only for the exact page, so a Mid-level override never applies to Leaf; (3) Guest role is folded into `None` (real code gives `View`); (4) no cache — every check hits the DB, but also: no stale-permission window and no broken invalidation. (5) bonus: `SingleAsync` on a missing page throws `InvalidOperationException`, which `ExceptionHandlingMiddleware` maps to **409 Conflict**, where the real code throws `NotFoundException` (404). Noticing that the "wrong" version has one *better* property (no cache staleness) is the point of contrast reading.
 </details>
 
 <details><summary><strong>Review katas</strong></summary>

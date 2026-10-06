@@ -4,19 +4,27 @@ Goal: by Sunday night you can run the whole system, trace one request from a key
 
 ## Saturday morning — run everything (90 min)
 
-Follow the root [README](../../README.md) exactly:
+Follow the root [README](../../README.md), with one correction to the API command:
 
 ```powershell
 docker compose up -d          # PostgreSQL + Redis
-dotnet run --project src/NetNotion.Api
+$env:ASPNETCORE_ENVIRONMENT = "Development"
+dotnet run --project src/NetNotion.Api --urls http://localhost:5088
 cd client; npm install; npm run dev
 ```
+
+Why the two extra settings (read the files, don't take this on trust):
+
+- The client calls the relative base `/api/v1` (`client/src/api/client.ts:3`), and the Vite dev server proxies `/api` and `/healthz` to `http://localhost:5088` (`client/vite.config.ts:6-11`). The repo has no `Properties/launchSettings.json` and no `Urls` setting in `appsettings.json`, so a bare `dotnet run` listens on Kestrel's default port instead and every client call fails through the proxy.
+- Swagger is only mapped when `app.Environment.IsDevelopment()` (`src/NetNotion.Api/Program.cs:80-84`). Without a launch profile nothing sets the environment, so it defaults to Production and `/swagger` returns 404.
+
+On startup the API applies the migration and seeds the demo user (`src/NetNotion.Infrastructure/Seed/SeedData.cs:18,25`) because `"SeedData": true` in `appsettings.json`.
 
 Log in at `http://localhost:5173` as `demo@netnotion.local` / `Password123!`.
 
 Then prove to yourself each moving part is real:
 
-1. Open `http://localhost:5000/swagger` (or whatever port the API printed) — this is the API's own map of itself.
+1. Open `http://localhost:5088/swagger` — this is the API's own map of itself.
 2. Open a page in the client, type into a block, and watch the save indicator go `Saving → Saved`.
 3. Connect to the database and look at what you just did:
    ```powershell
@@ -55,10 +63,12 @@ Do the trace twice. First pass: just follow the thread. Second pass: at each sto
 dotnet test
 ```
 
+Know what you're looking at: the solution has five `[Fact]`s in total, and two of them are skipped by design. `AuthFlowTests.Register_returns_tokens` is `[Fact(Skip = "Requires Redis test container wiring in CI.")]` and `SmokeTests` is `[Fact(Skip = "Run after starting API and client locally.")]`. So a green run means **3 passed, 2 skipped**: `FractionalIndexTests` (2) and `PageTests` (1).
+
 Now break the code deliberately and watch the safety net (or its absence):
 
-1. In `src/NetNotion.Domain/Common/FractionalIndex.cs`, change `(prevDigit + nextDigit) / 2` to `(prevDigit + nextDigit)`. Run `dotnet test`. Which test fails, and how clear is the message?
-2. Revert. In `src/NetNotion.Domain/Pages/Page.cs`, make `Rename` stop trimming the title. Run the tests. Does anything fail? What does that tell you about coverage here?
+1. In `src/NetNotion.Domain/Common/FractionalIndex.cs:27`, change `(prevDigit + nextDigit) / 2` to `(prevDigit + nextDigit)`. Predict first: `Between("A", "C")` now computes index 10 + 12 = 22, which is `'M'`. Run `dotnet test`. Which test fails, and how clear is the message?
+2. Revert. In `src/NetNotion.Domain/Pages/Page.cs:26`, make `Rename` stop trimming the title (`: title`). Run the tests. Does anything fail? (`PageTests` only renames to `"  "`, which still takes the `IsNullOrWhiteSpace` branch.) What does that tell you about coverage here?
 3. Revert everything: `git checkout -- .` and confirm `git status` is clean.
 
 **Lesson to internalize:** the tests here are a *thin* net. Some parts of this codebase are protected; most aren't. Module 05 makes you the person who fixes that.
@@ -67,9 +77,9 @@ Now break the code deliberately and watch the safety net (or its absence):
 
 Make a change that is visible, low-risk, and forces you through the full loop:
 
-> In `client/src/components/BlockEditor.tsx`, the save-status text for a conflict is "Saved with newer remote changes". Change `statusText` to include how you'd phrase it better, run the client, force the state (open the same page in two tabs, edit in both), and see your text live.
+> In `client/src/components/BlockEditor.tsx:133`, the save-status text for a conflict is "Saved with newer remote changes". Change `statusText` to how you'd phrase it better, run the client, force the state (open the same page in two tabs, edit in both), and see your text live.
 
-Then reset it (`git checkout -- client`) — or keep it if you genuinely think it's better, and read [Module 07](07-collaboration.md) on how you'd propose it.
+Then reset it (`git checkout -- client`), or keep it if you genuinely think it's better and write the three-sentence PR description you'd use to propose it.
 
 ## Checkpoint
 

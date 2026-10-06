@@ -2,7 +2,7 @@
 
 Goal: ship. These are written as real tickets — user story, acceptance criteria, hints, and a definition of done — graduated from "first week" to "senior design project." Most fix defects you *personally verified* in Modules 04–05; that's deliberate. Fixing a bug you found teaches ownership; implementing a spec teaches delivery; designing a feature teaches judgment. You'll do all three.
 
-**Definition of done for every ticket:** failing test first where feasible → smallest fix → all tests green → self-review the diff line by line → PR description per [Module 07](07-collaboration.md) → demo it running.
+**Definition of done for every ticket:** failing test first where feasible → smallest fix → all tests green → self-review the diff line by line → PR description (what changed, why, how you verified it, what you deliberately left out) → demo it running.
 
 ---
 
@@ -53,7 +53,7 @@ Goal: ship. These are written as real tickets — user story, acceptance criteri
 
 ### M3 · Fix permission cache invalidation
 **Spec:** kata K1. Revoking access must take effect promptly, not "within 5 minutes."
-**Accept:** choose and implement one: (a) tracked key sets per page, (b) versioned key scheme (`page-access:{pageId}:v{n}:{userId}`, bump n to invalidate), or (c) targeted removal for the affected user when a `PagePermission` changes. Update *every* mutation site that changes effective permissions — enumerate them in the PR (share, role change, page move!). Integration test: revoke → next request 403.
+**Accept:** choose and implement one: (a) tracked key sets per page, (b) versioned key scheme (`page-access:{pageId}:v{n}:{userId}`, bump n to invalidate), or (c) targeted removal for the affected user when a `PagePermission` changes. Update *every* mutation site that changes effective permissions — enumerate them in the PR. Today only `UpsertPagePermissionCommandHandler` (`SharePageCommands.cs:43`) calls `InvalidatePageAccessAsync`. Two more triggers exist in the domain with no endpoint yet: `WorkspaceMember.ChangeRole` and `Page.Move` are never called from `Application/`. Your design must cover them for whoever wires those endpoints later. Integration test: revoke → next request 403.
 **The subtle one:** page *move* changes ancestors, which changes inherited access for everyone. Did you catch it? The ticket is really "find all invalidation triggers," not "fix one method."
 
 ### M4 · Snapshot job fairness
@@ -72,13 +72,15 @@ Goal: ship. These are written as real tickets — user story, acceptance criteri
 
 ---
 
-## Tier 3 — Senior build projects (1–3 weeks each; RFC first, per Module 07)
+## Tier 3 — Senior build projects (1–3 weeks each; RFC first)
+
+The RFC is one to two pages: problem, constraints, two or three options with trade-offs, the chosen option, rollout and rollback, and open questions.
 
 ### S1 · Real idempotency for batch mutations
 Kata K3, done properly. Store processed keys with their response (where? a table? Redis with TTL? — trade off durability vs. cleanup), replay the stored response on duplicates, scope keys correctly (per page? per user?), decide expiry, and handle the nasty case: a retry arriving *while* the original is still executing. That last clause is the whole interview.
 
 ### S2 · Search that doesn't lie
-Kata K8 + Module 05's `EXPLAIN ANALYZE` work. Precompute searchable text (indexer job or trigger) with a GIN index; push permission filtering into the query (or maintain a readable-pages materialization); real ranking (`ts_rank`) and real snippets (`ts_headline`) instead of the hardcoded `1` and title-as-snippet; honest pagination. Ship with before/after benchmarks at 10k/100k blocks.
+Kata K8 + Module 05's `EXPLAIN ANALYZE` work. Precompute searchable text (indexer job or trigger) with a GIN index the query can actually use (Module 05 showed the existing `ix_blocks_content_fts` isn't); push permission filtering into the query (or maintain a readable-pages materialization); real ranking (`ts_rank`) and real snippets (`ts_headline`) instead of the hardcoded `1` and title-as-snippet; honest pagination. Ship with before/after benchmarks at 10k/100k blocks.
 
 ### S3 · Page templates
 The stretch doc sketches it ([stretch-considerations](../stretch-considerations.md)): templates reuse the `PageVersion` snapshot shape. Your RFC must confront the doc's own warning — restore logic currently lives as JSON traversal inside a handler; extract the shared clone/restore domain service *first*, then build templates on it. Fresh IDs, fresh sort keys, permission model for who may create/instantiate templates.
@@ -94,10 +96,10 @@ Per-block-type renderers over the block tree, Hangfire job for large workspaces,
 ## Refactor & design katas (interleave anytime, timeboxed to 2h)
 
 - **Global soft-delete filter:** replace the repeated `!x.IsDeleted` with EF global query filters. What breaks? (Trash views need `IgnoreQueryFilters` — find every place.)
-- **`IClock` consistency:** eliminate direct `DateTimeOffset.UtcNow` in Application (you know one site). Cheap kata, real principle.
+- **`IClock` consistency:** eliminate direct `DateTimeOffset.UtcNow` in Application. **Check:** `grep -rn "DateTimeOffset.UtcNow" src/NetNotion.Application` finds two sites today (`BatchBlockMutationsCommand.cs:65`, `RestorePageVersionCommand.cs:31`) and should find zero after. Then decide what to do about the two outside Application (`PageSnapshotJob.cs:13` and the `CreatedAt` default in `Domain/Common/AuditableEntity.cs:5`). Cheap kata, real principle.
 - **Slice extraction:** `SharePageCommands.cs` holds multiple commands in one file against house style — split or justify.
 - **Whiteboard-only:** how would you shard permission checks if page trees got 50 levels deep? Compare: closure table, materialized path, recursive CTE. No code — one page of trade-offs.
 
 ## Checkpoint
 
-Tier 1 complete + two Tier 2 tickets merged (M1 and M3 recommended — they're the user-facing bug and the security bug) + one Tier 3 RFC written and defended with a mentor or peer. That's the portfolio: a real bug fix, a real security fix, and a real design document, all in one codebase you can now discuss for an hour without notes — which is exactly what [Module 07](07-collaboration.md#interview-prep) turns into interview material.
+Tier 1 complete + two Tier 2 tickets merged (M1 and M3 recommended — they're the user-facing bug and the security bug) + one Tier 3 RFC written and defended with a mentor or peer. That's the portfolio: a real bug fix, a real security fix, and a real design document, all in one codebase you can now discuss for an hour without notes. For interviews, turn each into a two-minute story: the symptom, how you localized it, the fix, and the trade-off you accepted.

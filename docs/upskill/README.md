@@ -1,3 +1,3 @@
 # NetNotion Training Lab
 
-> TODO: not yet filled. Priority: top-level orientation.
+> Not filled, and superseded: the whole `docs/upskill/` tree is unfilled TODO stubs. The written curriculum is [`docs/fable/README.md`](../fable/README.md).

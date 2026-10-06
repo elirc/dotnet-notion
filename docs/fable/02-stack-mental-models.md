@@ -46,15 +46,15 @@ Controller → ValidationBehavior → Handler → (abstractions → Infrastructu
 
 **The three facts that prevent 90% of EF surprises:**
 
-1. **LINQ is translated, not executed.** `db.Pages.Where(...)` becomes SQL. Anything untranslatable either fails or silently pulls rows into memory. When in doubt, log the SQL (`Serilog` already captures EF via OpenTelemetry instrumentation).
+1. **LINQ is translated, not executed.** `db.Pages.Where(...)` becomes SQL. Anything untranslatable either fails or silently pulls rows into memory. When in doubt, log the SQL. Out of the box you won't see it: `appsettings.json` sets the Serilog override `"Microsoft": "Warning"`, which hides EF Core's `Microsoft.EntityFrameworkCore.Database.Command` logs (they are Information level). Add `"Microsoft.EntityFrameworkCore.Database.Command": "Information"` under `Serilog:MinimumLevel:Override` locally (don't commit it). The OpenTelemetry tracing in `Program.cs:70-72` doesn't help here either: no exporter is configured, so those spans go nowhere.
 2. **The schema lives in `EntityConfigurations.cs`,** not the entity classes. JSONB columns, unique indexes, string conversions for enums, and `xmin` as a row version are all declared there.
-3. **`xmin` concurrency:** Postgres stamps every row with the transaction id that last wrote it. Because `PageConfiguration` maps it as a row version, EF adds `WHERE xmin = <original>` to page updates; if another transaction won the race, you get `DbUpdateConcurrencyException` instead of a silent lost write — *for the pages table*. Ask yourself: which other tables would benefit, and what does the app currently do for blocks instead? (Answer: an application-level `Version` counter — compare how `Block.Update` treats `expectedVersion`. Module 04 makes this a kata.)
+3. **`xmin` concurrency:** Postgres stamps every row with the transaction id that last wrote it. `PageConfiguration` and `BlockConfiguration` both map it as a row version (`EntityConfigurations.cs:66` and `:81`), so EF adds `WHERE xmin = <original>` to page and block updates; if another transaction changed the row between your read and your `SaveChangesAsync`, you get `DbUpdateConcurrencyException` instead of a silent lost write. Two consequences to predict: (a) every batch save calls `page.TouchVersion()`, so two overlapping saves to the *same page* race on the `pages` row even when they edit different blocks; (b) `DbUpdateConcurrencyException` is not in the middleware's map, so the loser gets a **500** and the editor shows "Save failed". Blocks *also* carry an application-level `Version` counter, used only to compute `hadConflicts`: compare how `Block.Update` treats `expectedVersion` (Module 04 makes this a kata).
 
 **Drill:** predict the SQL for `GetPageTreeQueryHandler`'s query (projection, filter, order). Then capture the real SQL from logs and diff your prediction.
 
 ## PostgreSQL specifics this repo leans on
 
-- **JSONB** for block content and version snapshots: schema flexibility per block type, at the price of no DB-level validation and trickier querying. `PostgresSearchService` pays that price — it full-text-searches `Content::text` with `to_tsvector` computed per row, per query.
+- **JSONB** for block content and version snapshots: schema flexibility per block type, at the price of no DB-level validation and trickier querying. `PostgresSearchService` pays that price — it full-text-searches `coalesce(b."Content"::text, '')` with `to_tsvector` (`PostgresSearchService.cs:20`). The migration *does* create a GIN index on `to_tsvector('english', "Content"::text)` (`InitialCreate.cs:97`), but an expression index is only usable when the query's expression matches it, and the `coalesce(...)` wrapper means it doesn't. Module 05 has you prove that with `EXPLAIN`.
 - **Full-text search** via `to_tsvector('english', …) @@ plainto_tsquery(…)` in raw SQL through `FromSqlInterpolated`. Important non-bug to internalize: interpolated values in `FromSqlInterpolated` become *parameters*, not string concatenation — this is safe from SQL injection even though it looks scary. (Being able to say *why* it's safe is a senior-signal.)
 - **Fractional index keys** instead of integer positions: `FractionalIndex.Between("A", "C") == "B"`. Inserting between neighbors never renumbers siblings, so concurrent inserts rarely collide. The invariant to remember: **ordinal string comparison of keys must equal display order.** Any code that generates keys violating that invariant corrupts ordering silently — hold that thought for Module 05's property-testing exercise.
 
@@ -68,7 +68,7 @@ Controller → ValidationBehavior → Handler → (abstractions → Infrastructu
 
 1. In the Network tab, type continuously for 3 seconds and count `POST /blocks/batch` calls. Explain the count from the debounce code.
 2. Find the debounce timer in `updateBlock`. Where is it stored, and how many timers exist if the user edits three different blocks within 650 ms? Write down what you think happens to the first two blocks' saves. (This is a real defect; you'll fix it in Module 06.)
-3. Open the same page in two tabs and edit in both. Explain the `hadConflicts` flag's journey from `BatchBlockMutationsCommandHandler` to the yellow status pill.
+3. Open the same page in two tabs and edit in both. Explain the `hadConflicts` flag's journey from `BatchBlockMutationsCommandHandler` (line 38 and line 53) to the orange-brown `.save-status.conflict` pill (`client/src/styles/app.css:47`).
 
 ## TypeScript: types as contracts with the server
 
@@ -79,9 +79,9 @@ Controller → ValidationBehavior → Handler → (abstractions → Infrastructu
 | Task | Command | Notes |
 |---|---|---|
 | Backend build/test | `dotnet build` / `dotnet test` | Solution-wide from repo root; shared settings in `Directory.Build.props` |
-| Run API | `dotnet run --project src/NetNotion.Api` | Swagger at `/swagger` in Development |
+| Run API | `dotnet run --project src/NetNotion.Api --urls http://localhost:5088` with `ASPNETCORE_ENVIRONMENT=Development` | Swagger at `/swagger` in Development only; port must match the Vite proxy |
 | Migrations | `dotnet ef migrations add <Name> --project src/NetNotion.Infrastructure --startup-project src/NetNotion.Api` | Startup project matters: it supplies config/connection string |
-| Client dev | `npm run dev` in `client/` | Vite dev server, proxies nothing — API base from `VITE_API_BASE_URL` or `/api/v1` |
+| Client dev | `npm run dev` in `client/` | Vite dev server on 5173; proxies `/api` and `/healthz` to `http://localhost:5088` (`vite.config.ts`). API base is `VITE_API_BASE_URL` or `/api/v1` |
 | Client build | `npm run build` | `tsc` then Vite bundle — type errors fail the build |
 | Infra | `docker compose up -d` | Postgres + Redis; Hangfire uses the same Postgres |
 
